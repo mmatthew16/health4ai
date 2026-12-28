@@ -1,0 +1,26 @@
+# Temporary: goes only on a throwaway branch of the fork, never in the pull request.
+name: Build and test iOS
+on:
+  push:
+    branches: [ci-workout-metrics]
+permissions:
+  contents: read
+jobs:
+  sheets-scripts:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - run: ios/scripts/test_sheets_logic.sh
+      - run: ios/scripts/test_sync_position.sh
+      - run: ios/scripts/test_newly_readable_types.sh
+  xcode-tests:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - run: xcodebuild -version && xcrun simctl list devices available
+      - run: |
+          set -o pipefail
+          ID=$(xcrun simctl list devices available | grep -m1 iPhone | grep -oE '[0-9A-F-]{36}')
+          xcodebuild test -project ios/Health4AI.xcodeproj -scheme Health4AI -destination "platform=iOS Simulator,id=$ID"
