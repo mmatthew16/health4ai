@@ -1,0 +1,44 @@
+# Temporary: only on a throwaway branch of the fork.
+name: Quick build
+on:
+  push:
+    branches: [ci-screens]
+permissions:
+  contents: read
+jobs:
+  quick:
+    runs-on: macos-26-intel
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      # Xcode 26 has no iOS 27 SDK, so the one existing call that needs it is replaced in this checkout only.
+      - name: Patch the iOS 27 call
+        run: |
+          perl -0pi -e 's/guard #available\(iOS 27\.0, \*\) else \{ return nil \}\n\s+let limits = .*?\n\s+return limits\.values\.max\(\)/return nil/' ios/Health4AI/HealthKitManager.swift
+          git diff --stat
+      - name: Start booting a simulator
+        run: |
+          xcodebuild -version
+          ID=$(xcrun simctl list devices available | grep 'iPhone 17 (' | tail -1 | grep -oE '[0-9A-F]{8}-[0-9A-F-]{27}')
+          echo "ID=$ID" >> "$GITHUB_ENV"; xcrun simctl boot "$ID"
+      - name: Build app and tests
+        run: xcodebuild build-for-testing -project ios/Health4AI.xcodeproj -scheme Health4AI -destination "platform=iOS Simulator,id=$ID" -derivedDataPath dd ARCHS=x86_64
+      - name: Wait for the simulator
+        run: xcrun simctl bootstatus "$ID" -b
+      - name: Run tests
+        run: xcodebuild test-without-building -project ios/Health4AI.xcodeproj -scheme Health4AI -destination "platform=iOS Simulator,id=$ID" -derivedDataPath dd -parallel-testing-enabled NO ARCHS=x86_64
+      - name: Screenshots
+        if: always()
+        run: |
+          APP=$(find dd/Build/Products -maxdepth 2 -name 'Health4AI.app' | head -1)
+          BID=$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")
+          mkdir -p shots; xcrun simctl install "$ID" "$APP"
+          for size in large accessibility-extra-extra-extra-large; do
+            xcrun simctl ui "$ID" content_size $size
+            xcrun simctl terminate "$ID" "$BID" || true
+            xcrun simctl launch "$ID" "$BID" -h4aiScreenshotSaveChoices
+            sleep 25; xcrun simctl io "$ID" screenshot shots/$size.png
+          done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: shots, path: shots }
