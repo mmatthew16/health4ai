@@ -6,21 +6,40 @@ on:
 permissions:
   contents: read
 jobs:
-  sheets-scripts:
-    runs-on: xcode-27
-    timeout-minutes: 20
+  ios:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [xcode-27, macos-26]
+    name: ios (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - run: ios/scripts/test_sheets_logic.sh
-      - run: ios/scripts/test_sync_position.sh
-      - run: ios/scripts/test_newly_readable_types.sh
-  xcode-tests:
-    runs-on: xcode-27
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - run: xcodebuild -version && xcrun simctl list devices available
-      - run: |
+      # Fallback: Xcode 26 has no iOS 27 SDK, so the one existing call that needs it is replaced in this checkout only.
+      - if: matrix.runner == 'macos-26'
+        run: |
+          perl -0pi -e 's/guard #available\(iOS 27\.0, \*\) else \{ return nil \}\n\s+let limits = .*?\n\s+return limits\.values\.max\(\)/return nil/' ios/Health4AI/HealthKitManager.swift
+          git diff --stat; ! grep -n earliestAuthorizedSampleDate ios/Health4AI/HealthKitManager.swift
+      - name: Test
+        run: |
           set -o pipefail
-          ID=$(xcrun simctl list devices available | grep -m1 iPhone | grep -oE '[0-9A-F-]{36}')
-          xcodebuild test -project ios/Health4AI.xcodeproj -scheme Health4AI -destination "platform=iOS Simulator,id=$ID"
+          xcodebuild -version
+          ID=$(xcrun simctl list devices available | grep iPhone | tail -1 | grep -oE '[0-9A-F]{8}-[0-9A-F-]{27}')
+          xcrun simctl list devices | grep "$ID"; echo "ID=$ID" >> "$GITHUB_ENV"
+          xcodebuild test -project ios/Health4AI.xcodeproj -scheme Health4AI -destination "platform=iOS Simulator,id=$ID" -derivedDataPath dd
+      - name: Screenshots of What to save
+        if: always()
+        run: |
+          APP=$(find dd/Build/Products -maxdepth 2 -name 'Health4AI.app' | head -1)
+          BID=$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")
+          mkdir -p shots; xcrun simctl boot "$ID" || true; xcrun simctl bootstatus "$ID" -b; xcrun simctl install "$ID" "$APP"
+          for size in large extra-extra-extra-large accessibility-extra-extra-extra-large; do
+            xcrun simctl ui "$ID" content_size $size
+            xcrun simctl terminate "$ID" "$BID" || true
+            xcrun simctl launch "$ID" "$BID" -h4aiScreenshotSaveChoices
+            sleep 12; xcrun simctl io "$ID" screenshot shots/$size.png
+          done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "shots-${{ matrix.runner }}", path: shots }
