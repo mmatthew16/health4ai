@@ -1,0 +1,29 @@
+# Temporary: only on a throwaway branch of the fork.
+name: Unchanged app, one test
+on:
+  push:
+    branches: [ci-base]
+permissions:
+  contents: read
+jobs:
+  quick:
+    runs-on: macos-26-intel
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      # Xcode 26 has no iOS 27 SDK, so the one existing call that needs it is replaced in this checkout only.
+      - name: Patch the iOS 27 call
+        run: |
+          perl -0pi -e 's/guard #available\(iOS 27\.0, \*\) else \{ return nil \}\n\s+let limits = .*?\n\s+return limits\.values\.max\(\)/return nil/' ios/Health4AI/HealthKitManager.swift
+          git diff --stat
+      - name: Start booting a simulator
+        run: |
+          xcodebuild -version
+          ID=$(xcrun simctl list devices available | grep 'iPhone 17 (' | tail -1 | grep -oE '[0-9A-F]{8}-[0-9A-F-]{27}')
+          echo "ID=$ID" >> "$GITHUB_ENV"; xcrun simctl boot "$ID"
+      - name: Build app and tests
+        run: xcodebuild build-for-testing -project ios/Health4AI.xcodeproj -scheme Health4AI -destination "platform=iOS Simulator,id=$ID" -derivedDataPath dd ARCHS=x86_64
+      - name: Wait for the simulator
+        run: xcrun simctl bootstatus "$ID" -b
+      - name: Run tests
+        run: xcodebuild test-without-building -project ios/Health4AI.xcodeproj -scheme Health4AI -destination "platform=iOS Simulator,id=$ID" -derivedDataPath dd -parallel-testing-enabled NO -only-testing:Health4AITests/BikeReviewFixTests -test-iterations 3 ARCHS=x86_64
